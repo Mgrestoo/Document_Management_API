@@ -18,12 +18,12 @@ from auth import password_hasher, create_access_token, get_current_user
 from models import User, Document
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from database import SessionLocal
+from database import SessionLocal, get_db
 
 app = FastAPI()
 
 @app.post("/register", status_code=201)
-def register(request: RegisterRequest):
+def register(request: RegisterRequest, db: Session = Depends(get_db)):
     
     hashed_password = password_hasher.hash(request.password)
     
@@ -33,59 +33,58 @@ def register(request: RegisterRequest):
         hashed_password=hashed_password
     )
     
-    with SessionLocal() as db:
-        db.add(user)
-        
-        try:
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="Username or email already exists"
-            )
-        db.refresh(user)
+    
+    db.add(user)
+    
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Username or email already exists"
+        )
+    db.refresh(user)
         
     return {
         'message': 'User registered succesfully'
     }
     
 @app.post('/login',status_code=200)
-def login(request: LoginRequest):
+def login(request: LoginRequest, db: Session = Depends(get_db)):
     
-    with SessionLocal() as db:
-        statement = select(User).where(User.email == request.email)
-        result = db.execute(statement)
-            
-        user = result.scalar_one_or_none()
+    statement = select(User).where(User.email == request.email)
+    result = db.execute(statement)
         
-        if user is None:
-            raise HTTPException(
-                status_code=401,
-                detail='Invalid email or password'
-            )
+    user = result.scalar_one_or_none()
+    
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail='Invalid email or password'
+        )
+    
+    if not password_hasher.verify(
+        request.password,
+        user.hashed_password
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail='Invalid email or password'
+        )
         
-        if not password_hasher.verify(
-            request.password,
-            user.hashed_password
-        ):
-            raise HTTPException(
-                status_code=401,
-                detail='Invalid email or password'
-            )
-            
-        token = create_access_token(user.email)
-        
-        return {
-            "access_token": token,
-            "token_type": 'bearer'
-        }    
+    token = create_access_token(user.email)
+    
+    return {
+        "access_token": token,
+        "token_type": 'bearer'
+    }    
 
 @app.post('/documents/upload')
-def upload_document(file: UploadFile = File(description='Read from the UploadFile'), current_user: User = Depends(get_current_user)):
+def upload_document(file: UploadFile = File(description='Read from the UploadFile'), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     
-    upload_dir = Path('uploads')
-    upload_dir.mkdir(parents=True, exist_ok=True)
+    UPLOAD_DIR = Path('uploads')
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     
     original_filename = file.filename
     original_filename = original_filename.strip()
@@ -127,11 +126,11 @@ def upload_document(file: UploadFile = File(description='Read from the UploadFil
             detail='The file is too big'
         )  
     
-    file.file.seek()        
+    file.file.seek(0)        
 
     stored_filename = f"{uuid.uuid4()}{extension}"
 
-    file_path = upload_dir / stored_filename
+    file_path = UPLOAD_DIR / stored_filename
     
     
     with open(file_path, "wb") as buffer:
@@ -143,20 +142,19 @@ def upload_document(file: UploadFile = File(description='Read from the UploadFil
         owner_id=current_user.id
     )    
     
-    with SessionLocal() as db:
-        db.add(document)
-        try:
-            db.commit()
-            db.refresh(document) 
-            
-        except Exception:
-            db.rollback()
-            file_path.unlink(missing_ok=True)
-            raise HTTPException(
-                status_code=500,
-                detail='Could not save document'
-            )
+    db.add(document)
+    try:
+        db.commit()
+        db.refresh(document) 
         
+    except Exception:
+        db.rollback()
+        file_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=500,
+            detail='Could not save document'
+        )
+    
            
         
     return {
@@ -166,13 +164,12 @@ def upload_document(file: UploadFile = File(description='Read from the UploadFil
 }  
 
 @app.get('/documents', response_model=list[DocumentResponse])
-def retreive_documents(current_user: User= Depends(get_current_user)):
+def retreive_documents(current_user: User= Depends(get_current_user), db: Session = Depends(get_db)):
     
-    with SessionLocal() as db:
         
-        statement = select(Document).where(Document.owner_id == current_user.id)
-        result = db.execute(statement)
-        documents = result.scalars().all()
+    statement = select(Document).where(Document.owner_id == current_user.id)
+    result = db.execute(statement)
+    documents = result.scalars().all()
         
         
     return [DocumentResponse(
@@ -181,12 +178,11 @@ def retreive_documents(current_user: User= Depends(get_current_user)):
     ) for document in documents] 
         
 @app.get('/documents/{document_id}/download')
-def download_document(document_id: int,current_user: User = Depends(get_current_user)):
+def download_document(document_id: int,current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     
-    with SessionLocal() as db:
-        statement = select(Document).where(Document.id == document_id)  
-        result = db.execute(statement)
-        document = result.scalar_one_or_none()
+    statement = select(Document).where(Document.id == document_id)  
+    result = db.execute(statement)
+    document = result.scalar_one_or_none()
         
     if document is None:
         raise HTTPException(
@@ -214,29 +210,28 @@ def download_document(document_id: int,current_user: User = Depends(get_current_
     )   
  
 @app.delete('/documents/{document_id}')
-def delete_document(document_id: int, current_user: User = Depends(get_current_user)):
+def delete_document(document_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     
-    with SessionLocal() as db:
-        statement = select(Document).where(Document.id == document_id)
-        result = db.execute(statement)
-        document = result.scalar_one_or_none()
+    statement = select(Document).where(Document.id == document_id)
+    result = db.execute(statement)
+    document = result.scalar_one_or_none()
+    
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail='The document does not exist'
+        )
+    
+    if document.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail='You are not allowed to access this document'
+        )
         
-        if document is None:
-            raise HTTPException(
-                status_code=404,
-                detail='The document does not exist'
-            )
-        
-        if document.owner_id != current_user.id:
-            raise HTTPException(
-                status_code=403,
-                detail='You are not allowed to access this document'
-            )
-            
-        file_path = Path("uploads") / document.stored_filename  
-        db.delete(document)
-        
-        db.commit()
+    file_path = Path("uploads") / document.stored_filename  
+    db.delete(document)
+    
+    db.commit()
         
     try:
         file_path.unlink()
@@ -253,33 +248,28 @@ def delete_document(document_id: int, current_user: User = Depends(get_current_u
  
 
 @app.patch('/documents/{document_id}')  
-def rename_filename(document_id: int, request: RenameDocumentRequest, current_user: User =  Depends(get_current_user)):
-    with SessionLocal() as db:
-        statement = select(Document).where(Document.id == document_id)
-        result = db.execute(statement)
-        document = result.scalar_one_or_none()
-        
-        if document is None:
-            raise HTTPException(
-                status_code=404,
-                detail='The document does not exist'
-            )
-        
-        if document.owner_id != current_user.id:
-            raise HTTPException(
-                status_code=403,
-                detail='You are not allowed to access this document'
-            )
-        
-        document.original_filename = request.filename
-        
-        db.commit()
-        # except IntegrityError:
-        #     raise HTTPException(
-        #         status_code=409,
-        #         detial='There is already a document with the name'
-        #     )    
+def rename_filename(document_id: int, request: RenameDocumentRequest, current_user: User =  Depends(get_current_user), db: Session = Depends(get_db)):
     
+    statement = select(Document).where(Document.id == document_id)
+    result = db.execute(statement)
+    document = result.scalar_one_or_none()
+    
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail='The document does not exist'
+        )
+    
+    if document.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail='You are not allowed to access this document'
+        )
+    
+    document.original_filename = request.filename
+    
+    db.commit()
+
     return {
         "message": "The document is saved successfully",
         "filename": request.filename

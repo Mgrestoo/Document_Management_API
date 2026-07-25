@@ -5,7 +5,7 @@ from fastapi.security import OAuth2PasswordBearer
 from fastapi import Depends, HTTPException
 from sqlalchemy import select
 from config import SECRET_KEY
-# from sqlalchemy.orm import Session
+
 
 from database import SessionLocal
 from models import User
